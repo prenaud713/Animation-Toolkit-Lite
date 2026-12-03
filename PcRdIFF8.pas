@@ -1,0 +1,368 @@
+(*****************************************************************************
+
+  Picture Read IFF 8-bit.
+    Unit version 1.02
+
+  This unit contains image reading and decoding procedures for the IFF image
+    format.
+
+  Features:
+    - Reads images in the IFF file formats.
+    - Complete code recovers from almost every error circumstance.
+    - Automatically allocates the right size Image to accomidate as much of
+      the image as possible.
+    - Code will return what ever portion of the image it could read, even if
+      it fails.
+    - Support for multiple tasks and concurrent reading.
+
+  Limitations:
+    - Some of the units can use a lot of stack space.
+    - Some of the units use a lot of heap space depending on the size of the
+      image.
+
+  Versions
+    1.00 - Original first working version.
+    1.01 - Update to reduce code size.
+    1.02 - Modified code for Delphi bug.
+
+  Author:
+    Paul Renaud - 2025, 2022.
+
+  Dedication:
+    In the memory of St Matthew.
+
+  Compilers:
+    Speed Pascal/2 versions 1.5+
+    Virtual Pascal versions 2.1+
+    Free Pascal versions 1.0.6+
+    Delphi versions 4+
+    Turbo Pascal versions 6+
+
+  Systems:
+    IBM OS/2, EComStation
+    Linux Arm(32/64), Intel(32/64)
+    MS-DOS, MDOS, PC-DOS
+    Windows (32/64)
+
+  This software is free; you can redistribute it and/or modify it under the
+  terms of the GNU General Public License as published by the Free Software
+  Foundation; either version 2 of the License, or (at your option) any later
+  version.
+
+  This software is distributed in the hope that it will be useful, but
+  WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+  or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+  for more details.
+
+  You should have received a copy of the GNU General Public License along
+  with this program; if not, write to the Free Software Foundation, Inc.,
+  59 Temple Place, Suite 330, Boston, MA  02111-1307 USA
+
+*****************************************************************************)
+
+Unit PcRdIFF8;
+
+ { Determine which compiler is building }
+  {$I Compiler}
+
+  Interface
+
+   {$IfDef TurboPascal}
+    {$F+,O+}  { Set up unit for overlays }
+   {$EndIf}
+
+(***************************************
+
+  Function:  Internal read IFF Image.
+
+    Currently unfinished.
+
+***************************************)
+
+    Function Internal_Read_IFF_Image( Var Infile: File; Var Image: Pointer; Thread: Word; Var Progress: Word ): LongInt;
+
+{----------------------------------------------------------------------------}
+
+  Implementation
+
+   { Generates additional file output for debugging }
+    {$UnDef Trace}
+    {$Define noTrace}
+
+    Uses
+      ColorBse,
+      ECodes,
+      Images8,
+      ImgBase8,
+      ImgCore8,
+      MiscBase,
+      PicIFFCr,
+      PicRdCr8,
+      PicRdCrC,
+     {$IfDef Trace}
+      Trace,
+     {$EndIf}
+      Prgrss;
+
+    Type
+     { Defines the IFF decoder object }
+      My_IFF_Decoder = Object( IFF_Decoder )
+                         Image: Pointer;
+                         Constructor Start( Var Infile: File; Var My_Result: Integer_Type );
+                         Destructor Finish;
+                         Function  Allocate_Image( Width, Height: Word ): Integer_Type; virtual;
+                         Procedure Write_Pixel( X, Y: LongInt; Red, Blue, Green, Alpha: Byte ); virtual;
+                       End;
+
+   {$IfDef Trace}
+    Var
+     { Defines the trace file if needed }
+      Trace_File: Trace_File_Type;
+   {$EndIf}
+
+{----------------------------------------------------------------------------}
+
+(***************************************
+
+  Constructor:  My IFF Decoder - Start.
+
+    This method sets up the IFF decoder
+    system and sets up the image that
+    the result will be written to.
+
+***************************************)
+
+    Constructor My_IFF_Decoder.Start( Var Infile: File; Var My_Result: Integer_Type );
+      Const
+        Title = 'My_IFF_Decoder.Start';
+      Begin
+       {$IfDef Trace}
+        TWriteLn( Trace_File, Title + ' starting' );
+       {$EndIf}
+       { Set up the structure }
+        My_Result := SetUp( Infile );
+       { Initialize the internal variables }
+        Image := Nil;
+       {$IfDef Trace}
+        TWriteLnInt( Trace_File, Title + ' finished, result is', My_Result );
+       {$EndIf}
+      End;
+
+(***************************************
+
+  Destructor:  My IFF Decoder - Finish.
+
+    This method finishes up the IFF
+    decoder system.
+
+***************************************)
+
+    Destructor My_IFF_Decoder.Finish;
+      Const
+        Title = 'My_IFF_Decoder.Finish';
+      Begin
+       {$IfDef Trace}
+        TWriteLn( Trace_File, Title + ' starting' );
+       {$EndIf}
+       { Dispose of the internal variables }
+        If Image <> Nil
+          then
+            Image_Dispose( Image );
+       {$IfDef Trace}
+        TWriteLn( Trace_File, Title + ' finished' );
+       {$EndIf}
+      End;
+
+(*************************************************
+
+  Function:  My IFF Decoder - Allocate Image.
+
+    This function attempts to allocate the memory
+    for the actual image. It returns zero if
+    successful, otherwise an error code.
+
+*************************************************)
+
+    Function My_IFF_Decoder.Allocate_Image( Width, Height: Word ): Integer_Type;
+      Const
+        Title = 'My_IFF_Decoder.Allocate_Image';
+      Var
+        My_Result: Integer_Type;
+      Begin
+       {$IfDef Trace}
+        TWriteLn( Trace_File, Title + ' starting' );
+       {$EndIf}
+        Image := Allocate_Biggest_Possible_Buffer( Width, Height );
+        If Image = Nil
+          then
+            My_Result := Out_Of_Memory
+          else
+            My_Result := 0;
+       { Set return code }
+        Allocate_Image := My_Result;
+       {$IfDef Trace}
+        TWriteLnInt( Trace_File, Title + ' finished, result is', My_Result );
+       {$EndIf}
+      End;
+
+(*************************************************
+
+  Procedure:  My IFF Decoder - Write Pixel.
+
+    This procedure is called for each pixel that
+    will be written out.  Pixels outside of the
+    image must be ignored as the IFF image format
+    uses blocks containing samples that can exceed
+    the actual image dimensions.
+
+*************************************************)
+
+    Procedure My_IFF_Decoder.Write_Pixel( X, Y: LongInt; Red, Blue, Green, Alpha: Byte );
+      Const
+        Title = 'My_IFF_Decoder.Write_Pixel';
+      Var
+       {$IfDef Delphi}
+        Use_Image: Image_Pointer_Type;
+       {$Else}
+        Use_Image: Image_Pointer_Type absolute Image;
+       {$EndIf}
+        My_Color: LongInt;
+      Begin
+       {$IfDef Trace}
+        TWriteLn( Trace_File, Title + ' starting' );
+       {$EndIf}
+       {$IfDef Delphi}
+        Use_Image := Image;
+       {$EndIf}
+       { Plot the pixel }
+        Case Alpha of
+          0:
+            My_Color := Map_Color( Red, Blue, Green );
+          else
+            My_Color := Clear;
+        End; {case}
+       {$IfDef Old}
+        Internal_Put_Pixel( Image, X, Y, My_Color );
+       {$Else}
+        Use_Image^.Internal_Plot_Pixel( X, Y, My_Color );
+       {$EndIf}
+       {$IfDef Trace}
+        TWriteLn( Trace_File, Title + ' finished' );
+       {$EndIf}
+      End;
+
+{----------------------------------------------------------------------------}
+
+(**************************************
+
+  Function:  Internal read IFF Image.
+
+    As previously defined.
+
+***************************************)
+
+    Function Internal_Read_IFF_Image( Var Infile: File; Var Image: Pointer; Thread: Word; Var Progress: Word ): LongInt;
+      Const
+        Title = 'Internal_Read_IFF_Image';
+      Var
+        My_Result: Integer_Type;
+        My_IFF: My_IFF_Decoder;
+      Begin
+       {$IfDef Trace}
+        TWriteLn( Trace_File, Title + ' starting' );
+       {$EndIf}
+       { Check for invalid image }
+        If Image <> Nil
+          then
+            Begin
+             {$IfDef Trace}
+              TWriteLn( Trace_File, Title + ' exiting, Invalid pointer' );
+             {$EndIf}
+              Internal_Read_IFF_Image := Invalid_Pointer;
+              Exit;
+            End;
+       { Check for invalid thread }
+        My_Result := Threads.Check_Thread( Thread );
+        If My_Result <> 0
+          then
+            Begin
+             {$IfDef Trace}
+              TWriteLnInt( Trace_File, Title + ' exiting, Check_Thread error', My_Result );
+             {$EndIf}
+              Internal_Read_IFF_Image := My_Result;
+              Exit;
+            End;
+       { Initialize progress }
+        Progress := 0;
+       { Set up the decoder }
+        My_IFF.Start( Infile, My_Result );
+        If My_Result <> 0
+          then
+            Begin
+             {$IfDef Trace}
+              TWriteLnInt( Trace_File, Title + ' exiting, My_IFF.Start error', My_Result );
+             {$EndIf}
+              Internal_Read_IFF_Image := My_Result;
+              Exit;
+            End;
+       { Set default return code }
+        Internal_Read_IFF_Image := 0;
+       { Decode the image }
+        My_Result := My_IFF.Decode_IFF_File( Progress );
+        If My_Result <> 0
+          then
+            Begin
+             {$IfDef Trace}
+              TWriteLnInt( Trace_File, Title + ': My_IFF.Decode_IFF_File error', My_Result );
+             {$EndIf}
+              Internal_Read_IFF_Image := My_Result;
+            End;
+       { Return the image type }
+        If My_IFF.Encoding_Style in [ IFF ]
+          then
+            Begin
+              My_Result := Threads.Change_Thread_Encoding( Thread, My_IFF.Encoding_Style );
+              If My_Result <> 0
+                then
+                  Begin
+                   {$IfDef Trace}
+                    TWriteLnInt( Trace_File, Title + ': Threads.Change_Thread_Encoding error', My_Result );
+                   {$EndIf}
+                    Internal_Read_IFF_Image := My_Result;
+                  End;
+            End;
+       { Return the image or thumbnail }
+        If My_IFF.Image <> Nil
+          then
+            Begin
+             { Remove the image from the structure }
+              Image := My_IFF.Image;
+              My_IFF.Image := Nil;
+            End;
+       { Finish up }
+        My_IFF.Finish;
+       {$IfDef Trace}
+        TWriteLn( Trace_File, Title + ' finished' );
+       {$EndIf}
+      End;
+
+{----------------------------------------------------------------------------}
+
+(***************************************
+
+  Unit main.
+
+    Set up the trace file if necessary.
+
+***************************************)
+
+  Begin
+   {$IfDef Trace}
+    TSetup( Trace_File, 'PcRdIFF8.Txt', 'Unit started' );
+   {$EndIf}
+   {$IfDef PTrace}
+    WriteOut( 'PcRdIFF8 initialized' );
+   {$EndIf}
+  End.
+
+
